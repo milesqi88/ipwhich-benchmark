@@ -7,19 +7,20 @@
 
 ---
 
-## 2026 家庭宽带晚高峰自费实测汇总表（5 家已实测 / 13 家收录）
+## 2026 家庭宽带晚高峰自费实测汇总表（6 家已实测 / 13 家收录）
 
-> 统一测试条件：中国大陆家庭宽带、北京时间 `20:00–23:00` 晚高峰、25MB 固定二进制载荷每区连测 3 次取区中位（同机直连对照 19 Mbps）；纯净度按去重独立出口抽样中位分计算（≥ 80 为高纯净区间）。完整脱敏原始数据（含失败项与 SHA-256 校验值）见 [CC-BY-4.0 原始数据集](https://ipwhich.com/data/benchmarks/latest.json)，8 家待实测候选可前往 [ipwhich.com](https://ipwhich.com/) 投票排期。
+> 统一测试条件：中国大陆家庭宽带、北京时间 `20:00–23:00` 晚高峰、25MB 固定二进制载荷每区连测 3 次取区中位；纯净度按去重独立出口抽样中位分计算（≥ 80 为高纯净区间）。完整脱敏原始数据（含失败项与 SHA-256 校验值）见 [CC-BY-4.0 原始数据集](https://ipwhich.com/data/benchmarks/latest.json)，7 家待实测候选可前往 [ipwhich.com](https://ipwhich.com/) 投票排期。
 
 | 服务商（实测样本套餐） | 3 维等级（纯净/地区/网速） | 高纯净出口 (≥80分) | 纯净度中位（IPure 模型） | 实测连通地区 | 晚高峰实测网速 | Netflix 完整解锁 | ChatGPT / Claude 出口 | 起步实付 | 实测报告 |
 |---|---|---|---|---|---|---|---|---|---|
 | **TAG**（Special 年付 200GB） | **S / S / S** | 20 / 34（59%） | **96 / 100** | 127 地区 | **146 Mbps**（港198 / 新164 / 日77） | 5 / 5 完整解锁 | 5 / 5（香港分流日本） | ¥114 / 月付 | [完整报告](https://ipwhich.com/merchants/tag/) |
+| **苏菲家宽 Sufe**（美国 AT&T 静态家宽 ¥30/月 420G） | **S / A / A** | 15 / 25（60%，9 个满分） | **84 / 100** | 12 地区 | **99 Mbps**（日133 / 新105 / 港家宽59） | 3 / 5（港/新/美完整） | 5 / 5（香港家宽分流台湾） | ¥5 / 月付（家宽 ¥30 起） | [完整报告](https://ipwhich.com/merchants/sufe/) |
 | **IP Equal**（Max+ 月付 160GB 独享） | **S / 固定 / B** | 单出口独享 | **97 / 100**（24h 零漂移） | 美国固定 | **64 Mbps**（晚高峰 4 轮中位，0 超时） | 1 / 1 完整解锁 | 1 / 1（美国原生直出） | ¥76.8 / 月付 | [完整报告](https://ipwhich.com/merchants/ipequal/) |
 | **OK云**（Premium-280G） | **B / B / A** | 3 / 34（9%） | 49 / 100 | 5 地区 | **106 Mbps**（新119 / 日114 / 港86） | 5 / 5 完整解锁 | 5 / 5（香港分流台湾） | ¥10 / 月付 | [完整报告](https://ipwhich.com/merchants/okyun/) |
 | **魔戒**（420GB 一次性不限时） | **C / B / S** | 0 / 16（0%） | 26 / 100 | 10 地区 | **218 Mbps**（港236 / 日229 / 新189） | 1 / 5（仅美国完整） | 4 / 5（香港受限） | ¥19.9 / 一次性 | [完整报告](https://ipwhich.com/merchants/mojie/) |
 | **狗狗加速**（标准月付 160GB） | **B / A / B** | 2 / 12（17%） | 37 / 100 | 17 地区 | **61 Mbps**（新161 / 日17 / 港5） | 1 / 5（仅香港完整） | 4 / 5（香港受限） | ¥16.9 / 月付 | [完整报告](https://ipwhich.com/merchants/doggygo/) |
 
-- **热门两两实测 PK**：[TAG vs IP Equal](https://ipwhich.com/compare/tag-vs-ipequal/) · [TAG vs OK云](https://ipwhich.com/compare/tag-vs-okyun/) · [OK云 vs 魔戒](https://ipwhich.com/compare/okyun-vs-mojie/) · [魔戒 vs 狗狗加速](https://ipwhich.com/compare/mojie-vs-doggygo/)
+- **热门两两实测 PK（15/15 全组合）**：[苏菲家宽 vs IP Equal](https://ipwhich.com/compare/sufe-vs-ipequal/) · [TAG vs 苏菲家宽](https://ipwhich.com/compare/tag-vs-sufe/) · [TAG vs IP Equal](https://ipwhich.com/compare/tag-vs-ipequal/) · [TAG vs OK云](https://ipwhich.com/compare/tag-vs-okyun/) · [OK云 vs 魔戒](https://ipwhich.com/compare/okyun-vs-mojie/)
 - **按月流量自动算账**：[ipwhich.com/plans/](https://ipwhich.com/plans/)（覆盖 13 家服务商 141 条原币种真实报价）
 - **买完套餐自测出口纯净度**：打开 [IPure.dev](https://ipure.dev/?utm_source=github&utm_medium=referral&utm_campaign=ipwhich-benchmark-readme) 一键核验当前真实出口纯净度、住宅/机房属性与 AI 适用性。
 
