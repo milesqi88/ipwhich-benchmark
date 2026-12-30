@@ -21,8 +21,15 @@
 | **狗狗加速**（标准月付 160GB） | **B / A / B** | 2 / 12（17%） | 37 / 100 | 17 地区 | **61 Mbps**（新161 / 日17 / 港5） | 1 / 5（仅香港完整） | 4 / 5（香港受限） | ¥16.9 / 月付 | [完整报告](https://ipwhich.com/merchants/doggygo/) |
 
 - **热门两两实测 PK（15/15 全组合）**：[苏菲家宽 vs IP Equal](https://ipwhich.com/compare/sufe-vs-ipequal/) · [TAG vs 苏菲家宽](https://ipwhich.com/compare/tag-vs-sufe/) · [TAG vs IP Equal](https://ipwhich.com/compare/tag-vs-ipequal/) · [TAG vs OK云](https://ipwhich.com/compare/tag-vs-okyun/) · [OK云 vs 魔戒](https://ipwhich.com/compare/okyun-vs-mojie/)
+- **晚高峰实时监测看板**：[ipwhich.com/live/](https://ipwhich.com/live/) · 公开只读 JSON：[`/api/live/status`](https://ipwhich.com/api/live/status)
 - **按月流量自动算账**：[ipwhich.com/plans/](https://ipwhich.com/plans/)（覆盖 13 家服务商 141 条原币种真实报价）
 - **买完套餐自测出口纯净度**：打开 [IPure.dev](https://ipure.dev/?utm_source=github&utm_medium=referral&utm_campaign=ipwhich-benchmark-readme) 一键核验当前真实出口纯净度、住宅/机房属性与 AI 适用性。
+
+## 晚高峰实时监测每日战报（自动同步）
+
+<!-- LIVE_RADAR_START -->
+> 实时探针看板已上线：[ipwhich.com/live/](https://ipwhich.com/live/)（等待首批探针上报后每日 23:15 自动同步近 7 天晚高峰战报）。
+<!-- LIVE_RADAR_END -->
 
 ---
 
@@ -112,12 +119,33 @@ python3 scripts/scan_secrets.py --fail-on-match \
   ./runs/example-vendor/site-probes.json
 ```
 
+### 运行多探针实时监测（Linux / Ubuntu / Windows 通用均衡版）
+
+```bash
+# 1. 复制配置模板为 monitor.yaml（已被 .gitignore 忽略，绝不提交）
+cp monitor.example.yaml monitor.yaml
+
+# 2. 保存上报令牌（权限 0600，绝不写进 YAML）
+mkdir -p ~/.config/ipwhich
+printf '%s' '你的LIVE_INGEST_TOKEN' > ~/.config/ipwhich/live_ingest_token
+chmod 600 ~/.config/ipwhich/live_ingest_token
+
+# 3. 演练检查脱敏载荷（不上报）
+python3 scripts/monitor.py --config monitor.yaml --mode heartbeat --dry-run
+
+# 4. 加入 crontab 每小时自动执行（auto 模式仅在配置的晚高峰小时测速，其余小时仅跑 ~0.5MB 轻量心跳+解锁，且内置月流量熔断保护）
+# 15 * * * * cd ~/ipwhich-benchmark && .venv/bin/python scripts/monitor.py --config monitor.yaml --mode auto >> state/monitor.log 2>&1
+```
+
 ---
 
 ## 目录结构
 
 | 路径 | 说明 |
 |---|---|
+| `scripts/monitor.py` | 跨平台均衡版多探针实时监测脚本（支持云探针与家宽严格隔离、分层心跳/晚高峰测速、SQLite 月流量熔断与零泄露审计） |
+| `scripts/sync_live_snapshot.py` | 每日脱敏战报同步脚本（拉取 `/api/live/status` 并自动更新 `live/` 与 `README.md`） |
+| `monitor.example.yaml` | 推荐均衡版探针配置模板（含按量套餐自动减半与月流量上限示例） |
 | `scripts/benchmark.py` | 3 维实测主引擎（准备、回环节点池、SQLite WAL 预算账本、去重纯净度统计、晚高峰测速与脱敏导出） |
 | `scripts/site_probes.py` | 5 目标站探测脚本（GitHub / YouTube / Netflix 正文定级 / ChatGPT & Claude 出口地区与智能分流） |
 | `scripts/scan_secrets.py` | 导出文件防泄露审计器（校验零明文 IPv4、零 Token、零凭据） |

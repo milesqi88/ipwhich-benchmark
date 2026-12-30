@@ -9,4 +9,7 @@ __pycache__/
 runs/
 vendor-test-data/
 subs/
+state/
+monitor.yaml
+monitor.local.yaml
 .DS_Store

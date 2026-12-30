@@ -1,0 +1,41 @@
+name: Sync IPWhich Live Radar
+
+on:
+  schedule:
+    # 每日北京时间 23:15（UTC 15:15）自动同步当日晚高峰脱敏战报
+    - cron: '15 15 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Sync sanitized live telemetry snapshot
+        run: python3 scripts/sync_live_snapshot.py
+
+      - name: Verify zero IPv4 / credential leaks
+        run: |
+          if [ -f live/latest.json ]; then
+            python3 scripts/scan_secrets.py --fail-on-match live/latest.json
+          fi
+
+      - name: Commit updated live snapshot
+        run: |
+          git config user.name "ipwhich-bot"
+          git config user.email "bot@ipwhich.com"
+          git add live/ README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(live): sync daily evening-peak radar snapshot"
+            git push
+          else
+            echo "No live radar updates to commit."
+          fi

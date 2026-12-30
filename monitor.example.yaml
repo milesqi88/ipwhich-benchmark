@@ -1,0 +1,97 @@
+# IPWhich 多探针实时监测配置模板（推荐均衡版）
+# 复制为 monitor.yaml 后填写本机订阅文件路径；monitor.yaml 已被 .gitignore 忽略，绝不提交到 Git！
+
+# 1. 探针节点身份（每台机器唯一，严格区分 cloud vs home_broadband）
+# 示例：
+#   上海云主机: probe_id: sh-2c2g       / network_type: cloud          / probe_label: 上海云探针 · sh-2c2g
+#   家里 Ubuntu: probe_id: home-ubuntu  / network_type: home_broadband / probe_label: 家庭宽带 · Ubuntu
+#   本机 Windows: probe_id: win-home    / network_type: home_broadband / probe_label: 家庭宽带 · Windows
+probe_id: sh-2c2g
+probe_label: 上海云探针 · sh-2c2g
+network_type: cloud
+
+# 2. 上报接口与本地 Token 路径（不把 Token 写进本文件）
+ingest_url: https://ipwhich.com/api/live/ingest
+token_file: ~/.config/ipwhich/live_ingest_token
+
+# 3. 本地 mihomo 路径与月流量防超限账本
+# Linux 示例: ~/.local/bin/mihomo
+# Windows 示例: C:/Tools/mihomo/mihomo.exe
+mihomo_bin: ~/.local/bin/mihomo
+ledger_path: state/traffic_ledger.sqlite
+
+# 4. 均衡版测速时段（北京时间小时；其余小时自动仅跑 ~0.5MB 轻量心跳+解锁）
+# 建议：sh-2c2g 设为 [21]（每天晚高峰 1 次 5MB），家里宽带设为 [20, 22]（每天晚高峰 2 次 10MB）
+speed_hours: [20, 22]
+
+# 5. 在测商家清单（单家流量保护：monthly_budget_mb 触顶后自动降级为仅心跳监测）
+merchants:
+  - merchant_id: tag
+    sample_plan: Special 年付 200GB
+    mode: subscription
+    subscription_file: subs/tag.yaml
+    regions: [HK, JP, SG, US]
+    payload_mb: 10
+    max_speed_runs_per_day: 2
+    monthly_budget_mb: 3500
+    purity_baseline: 96
+    enabled: true
+
+  - merchant_id: sufe
+    sample_plan: 家宽标准版
+    mode: subscription
+    subscription_file: subs/sufe.yaml
+    regions: [HK, JP, SG, US]
+    prefer_regex: "家宽|家寬|ISP|住宅"
+    payload_mb: 10
+    max_speed_runs_per_day: 2
+    monthly_budget_mb: 3500
+    purity_baseline: 84
+    enabled: true
+
+  - merchant_id: ipequal
+    sample_plan: Max+ 独享静态住宅
+    mode: proxy
+    # 环境变量或独立权限 0600 文件存放代理连接串，绝不写进 YAML
+    proxy_env: IPEQUAL_PROXY_URL
+    regions: [US]
+    payload_mb: 10
+    max_speed_runs_per_day: 2
+    monthly_budget_mb: 1500
+    purity_baseline: 97
+    enabled: true
+
+  - merchant_id: okyun
+    sample_plan: Premium-280G
+    mode: subscription
+    subscription_file: subs/okyun.yaml
+    regions: [HK, JP, SG, US]
+    payload_mb: 10
+    max_speed_runs_per_day: 2
+    monthly_budget_mb: 3500
+    purity_baseline: 49
+    enabled: true
+
+  - merchant_id: doggygo
+    sample_plan: 标准套餐 160G/月
+    mode: subscription
+    subscription_file: subs/doggygo.yaml
+    regions: [HK, JP, SG, US]
+    payload_mb: 10
+    max_speed_runs_per_day: 2
+    monthly_budget_mb: 3000
+    purity_baseline: 37
+    enabled: true
+
+  # 魔戒为不限时按量流量包：自动减半为 5MB × 每天 1 次晚高峰测速 + 900MB 月熔断上限
+  - merchant_id: mojie
+    sample_plan: 420GB 不限时
+    mode: subscription
+    subscription_file: subs/mojie.yaml
+    regions: [HK, JP, SG, US]
+    speed_hours: [21]
+    payload_mb: 5
+    max_speed_runs_per_day: 1
+    monthly_budget_mb: 900
+    purity_baseline: 26
+    enabled: true
