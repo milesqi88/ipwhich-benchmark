@@ -132,8 +132,9 @@ def select_region_proxies(
     *,
     prefer_regex: str = "",
     exclude_regex: str = "",
+    candidates_per_region: int = 1,
 ) -> list[tuple[str, dict[str, Any]]]:
-    """Select one representative proxy per target region deterministically."""
+    """Select up to `candidates_per_region` representative proxies per target region deterministically."""
     pref_re = re.compile(prefer_regex, re.I) if prefer_regex else None
     excl_re = re.compile(exclude_regex, re.I) if exclude_regex else None
 
@@ -151,15 +152,17 @@ def select_region_proxies(
             by_region[reg].append(p)
 
     selected: list[tuple[str, dict[str, Any]]] = []
+    limit = max(1, int(candidates_per_region))
     for reg in [r.upper() for r in target_regions]:
         candidates = by_region.get(reg) or []
         if not candidates:
             continue
         if pref_re:
             preferred = [c for c in candidates if pref_re.search(str(c.get("name", "")))]
-            if preferred:
-                candidates = preferred
-        selected.append((reg, candidates[0]))
+            rest = [c for c in candidates if c not in preferred]
+            candidates = preferred + rest
+        for cand in candidates[:limit]:
+            selected.append((reg, cand))
     return selected
 
 
@@ -319,15 +322,40 @@ def _curl_via_proxy(
 
 
 def probe_node_heartbeat(proxy_url: str, region: str) -> dict[str, Any]:
-    """Lightweight reachability + TTFB + Netflix + ChatGPT/Claude unlock check."""
+    """Lightweight reachability + TTFB + Netflix + ChatGPT/Claude unlock check with fast-fail."""
     bytes_total = 0
 
-    # 1) Netflix unlock check
+    # 1) Fast reachability & ChatGPT edge trace first (avoids 90s wasted on dead nodes)
+    gpt_code, gpt_ms, gpt_sz, _, gpt_body = _curl_via_proxy(
+        proxy_url, "https://chatgpt.com/cdn-cgi/trace", timeout=8, retries=0
+    )
+    bytes_total += gpt_sz
+    gpt = classify_ai_trace(gpt_code, gpt_ms, gpt_body, region)
+
+    # Fast-fail if first probe timed out completely: verify once with Claude trace before bailing
+    cl_code, cl_ms, cl_sz, _, cl_body = _curl_via_proxy(
+        proxy_url, "https://claude.ai/cdn-cgi/trace", timeout=8, retries=0
+    )
+    bytes_total += cl_sz
+    cl = classify_ai_trace(cl_code, cl_ms, cl_body, region)
+
+    if gpt_code == 0 and cl_code == 0:
+        return {
+            "region": region,
+            "reachable": False,
+            "latency_ms": None,
+            "netflix_ok": False,
+            "netflix_tier": "fail",
+            "ai_ok": False,
+            "bytes_used": bytes_total,
+        }
+
+    # 2) Netflix unlock check (only run once node is confirmed reachable)
     nf_ok = False
     nf_tier = "fail"
     nf_ttfb = 0
     for nf_url in NETFLIX_NON_ORIGINAL_URLS:
-        code, ms, sz, _, body = _curl_via_proxy(proxy_url, nf_url, timeout=12, retries=1)
+        code, ms, sz, _, body = _curl_via_proxy(proxy_url, nf_url, timeout=10, retries=0)
         bytes_total += sz
         if ms > 0 and nf_ttfb == 0:
             nf_ttfb = ms
@@ -339,29 +367,22 @@ def probe_node_heartbeat(proxy_url: str, region: str) -> dict[str, Any]:
             nf_tier = "blocked"
             break
     if not nf_ok and nf_tier != "blocked":
-        code0, ms0, sz0, _, body0 = _curl_via_proxy(proxy_url, NETFLIX_ORIGINAL_URL, timeout=12, retries=0)
+        code0, ms0, sz0, _, body0 = _curl_via_proxy(proxy_url, NETFLIX_ORIGINAL_URL, timeout=10, retries=0)
         bytes_total += sz0
         if ms0 > 0 and nf_ttfb == 0:
             nf_ttfb = ms0
         if is_netflix_title_available(code0, body0):
             nf_tier = "originals"
 
-    # 2) ChatGPT + Claude Cloudflare edge trace (never retains IP)
-    gpt_code, gpt_ms, gpt_sz, _, gpt_body = _curl_via_proxy(
-        proxy_url, "https://chatgpt.com/cdn-cgi/trace", timeout=10, retries=1
-    )
-    bytes_total += gpt_sz
-    gpt = classify_ai_trace(gpt_code, gpt_ms, gpt_body, region)
-
-    cl_code, cl_ms, cl_sz, _, cl_body = _curl_via_proxy(
-        proxy_url, "https://claude.ai/cdn-cgi/trace", timeout=10, retries=1
-    )
-    bytes_total += cl_sz
-    cl = classify_ai_trace(cl_code, cl_ms, cl_body, region)
-
     reachable = any(x > 0 for x in (nf_ttfb, gpt_ms, cl_ms))
     latencies = [x for x in (gpt_ms, cl_ms, nf_ttfb) if x > 0]
-    ai_ok = gpt["status"] == "ok" and cl["status"] == "ok"
+    # Align with ipwhich site口径: ChatGPT edge region check is primary; fallback to Claude only if ChatGPT errored (not region_blocked)
+    if gpt["status"] == "ok":
+        ai_ok = True
+    elif gpt["status"] == "region_blocked":
+        ai_ok = False
+    else:
+        ai_ok = cl["status"] == "ok"
 
     return {
         "region": region,
@@ -439,6 +460,7 @@ def probe_merchant(
             target_regions,
             prefer_regex=str(merchant_cfg.get("prefer_regex", "")),
             exclude_regex=str(merchant_cfg.get("exclude_regex", "")),
+            candidates_per_region=3,
         )
         if not selected:
             raise RuntimeError(f"no_matching_region_nodes:{merchant_id}")
@@ -446,18 +468,20 @@ def probe_merchant(
         ports = allocate_loopback_ports(len(selected))
         listeners = []
         selected_proxies = []
-        for (reg, p), port in zip(selected, ports):
+        grouped_ports: dict[str, list[int]] = {}
+        for idx, ((reg, p), port) in enumerate(zip(selected, ports)):
             p_copy = dict(p)
             selected_proxies.append(p_copy)
             listeners.append(
                 {
-                    "name": f"in-{reg.lower()}-{port}",
+                    "name": f"in-{reg.lower()}-{idx}-{port}",
                     "type": "mixed",
                     "listen": "127.0.0.1",
                     "port": port,
                     "proxy": p_copy["name"],
                 }
             )
+            grouped_ports.setdefault(reg, []).append(port)
 
         mihomo_cfg = {
             "log-level": "silent",
@@ -482,13 +506,21 @@ def probe_merchant(
                 if not wait_port(ports[0], timeout=18.0):
                     raise RuntimeError(f"mihomo_start_timeout:{merchant_id}")
                 time.sleep(1.5)
-                for (reg, _), port in zip(selected, ports):
-                    proxy_url = f"http://127.0.0.1:{port}"
-                    hb = probe_node_heartbeat(proxy_url, reg)
-                    total_bytes += hb["bytes_used"]
-                    node_results.append(hb)
-                    if effective_mode == "speed" and hb["reachable"]:
-                        mbps, spd_bytes = probe_node_speed(proxy_url, payload_mb=payload_mb)
+                for reg, reg_ports in grouped_ports.items():
+                    best_hb = None
+                    best_port = None
+                    for port in reg_ports:
+                        proxy_url = f"http://127.0.0.1:{port}"
+                        hb = probe_node_heartbeat(proxy_url, reg)
+                        total_bytes += hb["bytes_used"]
+                        best_hb = hb
+                        if hb["reachable"]:
+                            best_port = port
+                            break
+                    if best_hb is not None:
+                        node_results.append(best_hb)
+                    if effective_mode == "speed" and best_port is not None:
+                        mbps, spd_bytes = probe_node_speed(f"http://127.0.0.1:{best_port}", payload_mb=payload_mb)
                         total_bytes += spd_bytes
                         if mbps is not None:
                             region_speeds[reg] = mbps
