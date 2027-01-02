@@ -141,6 +141,7 @@ def select_region_proxies(
     excl_re = re.compile(exclude_regex, re.I) if exclude_regex else None
 
     by_region: dict[str, list[dict[str, Any]]] = {r.upper(): [] for r in target_regions}
+    valid_proxies: list[dict[str, Any]] = []
     for p in proxies:
         if not isinstance(p, dict):
             continue
@@ -149,6 +150,7 @@ def select_region_proxies(
             continue
         if excl_re and excl_re.search(name):
             continue
+        valid_proxies.append(p)
         reg = detect_region(name)
         if reg in by_region:
             by_region[reg].append(p)
@@ -165,6 +167,9 @@ def select_region_proxies(
             candidates = preferred + rest
         for cand in candidates[:limit]:
             selected.append((reg, cand))
+    # Single-node static residential subscriptions (e.g. ISP-named nodes without region token)
+    if not selected and len(target_regions) == 1 and len(valid_proxies) == 1:
+        selected.append((target_regions[0].upper(), valid_proxies[0]))
     return selected
 
 

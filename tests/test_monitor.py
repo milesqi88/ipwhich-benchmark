@@ -34,6 +34,10 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual([r for r, _ in selected], ["HK", "JP", "SG", "US"])
         self.assertEqual(selected[0][1]["name"], "🇭🇰 香港 02 原生家宽 ISP")
 
+        # Single-node static residential fallback when node name lacks region token
+        single = monitor.select_region_proxies([{"name": "Comcast Residential", "type": "vless"}], ["US"])
+        self.assertEqual([(r, p["name"]) for r, p in single], [("US", "Comcast Residential")])
+
     def test_balanced_schedule_daily_cap_and_monthly_circuit_breaker(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ledger = monitor.TrafficLedger(Path(tmp) / "ledger.sqlite")
