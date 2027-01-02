@@ -30,6 +30,9 @@ merchants:
     sample_plan: Special 年付 200GB
     mode: subscription
     subscription_file: subs/tag.yaml
+    # 可选：存放订阅拉取地址的 0600 私有文件（绝不进 Git、绝不打日志）；每 6 小时自动刷新，全区不可达时紧急重拉一次
+    subscription_url_file: subs/tag.url
+    subscription_refresh_hours: 6
     regions: [HK, JP, SG, US]
     payload_mb: 10
     max_speed_runs_per_day: 2

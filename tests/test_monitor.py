@@ -88,6 +88,93 @@ class MonitorTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             monitor.assert_zero_leak(bad_cred)
 
+    def test_subscription_refresh_age_and_atomic_write(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            sub_file = base / "subs" / "demo.yaml"
+            url_file = base / "subs" / "demo.url"
+            url_file.parent.mkdir(parents=True, exist_ok=True)
+            url_file.write_text("https://example.invalid/sub?token=secret1234567890\n", encoding="utf-8")
+
+            resolved = monitor.resolve_subscription_url({"subscription_url_file": "subs/demo.url"}, base)
+            self.assertEqual(resolved, "https://example.invalid/sub?token=secret1234567890")
+            self.assertTrue(monitor.subscription_needs_refresh(sub_file, 6.0))
+
+            valid_yaml = b"proxies:\n  - name: HK-01\n    type: ss\n    server: demo.example\n    port: 443\n"
+            fake_resp = mock.MagicMock()
+            fake_resp.read.return_value = valid_yaml
+            fake_resp.__enter__.return_value = fake_resp
+            fake_resp.__exit__.return_value = False
+
+            with mock.patch("urllib.request.urlopen", return_value=fake_resp):
+                ok, msg = monitor.refresh_subscription_file(sub_file, resolved)
+            self.assertTrue(ok)
+            self.assertEqual(msg, "ok:1")
+            self.assertTrue(sub_file.exists())
+            self.assertFalse(monitor.subscription_needs_refresh(sub_file, 6.0))
+            self.assertTrue(monitor.subscription_needs_refresh(sub_file, 6.0, now_ts=sub_file.stat().st_mtime + 22000))
+
+            # Invalid response must NOT clobber existing snapshot and must NOT leak URL
+            bad_resp = mock.MagicMock()
+            bad_resp.read.return_value = b"<html>error</html>"
+            bad_resp.__enter__.return_value = bad_resp
+            bad_resp.__exit__.return_value = False
+            with mock.patch("urllib.request.urlopen", return_value=bad_resp):
+                ok2, msg2 = monitor.refresh_subscription_file(sub_file, resolved)
+            self.assertFalse(ok2)
+            self.assertNotIn("secret1234567890", msg2)
+            self.assertEqual(sub_file.read_bytes(), valid_yaml)
+
+    def test_probe_merchant_emergency_refresh_on_all_down(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            sub_file = base / "subs" / "mojie.yaml"
+            url_file = base / "subs" / "mojie.url"
+            sub_file.parent.mkdir(parents=True, exist_ok=True)
+            sub_file.write_text("proxies:\n  - name: HK-1\n    type: ss\n    server: old.example\n    port: 443\n", encoding="utf-8")
+            url_file.write_text("https://example.invalid/mojie\n", encoding="utf-8")
+
+            m_cfg = {
+                "merchant_id": "mojie",
+                "sample_plan": "420GB 不限时",
+                "mode": "subscription",
+                "subscription_file": "subs/mojie.yaml",
+                "subscription_url_file": "subs/mojie.url",
+                "subscription_refresh_hours": 24,
+                "regions": ["HK"],
+                "payload_mb": 5,
+            }
+            calls = {"pass": 0, "refresh": 0}
+
+            def fake_pass(*args, **kwargs):
+                calls["pass"] += 1
+                if calls["pass"] == 1:
+                    return ([{"region": "HK", "reachable": False, "latency_ms": None, "netflix_ok": False, "ai_ok": False, "bytes_used": 0}], {}, 0)
+                return ([{"region": "HK", "reachable": True, "latency_ms": 210, "netflix_ok": True, "ai_ok": True, "bytes_used": 1024}], {}, 1024)
+
+            def fake_refresh(path, url, **kwargs):
+                calls["refresh"] += 1
+                return True, "ok:1"
+
+            with mock.patch.object(monitor, "_run_subscription_probe_pass", side_effect=fake_pass), \
+                 mock.patch.object(monitor, "refresh_subscription_file", side_effect=fake_refresh):
+                rec, used = monitor.probe_merchant(
+                    m_cfg,
+                    effective_mode="heartbeat",
+                    note="",
+                    mihomo_bin=Path("/bin/true"),
+                    control_mbps=None,
+                    base_dir=base,
+                )
+            self.assertEqual(calls["pass"], 2)
+            self.assertEqual(calls["refresh"], 1)
+            self.assertEqual(rec["status"], "ok")
+            self.assertEqual(used, 1024)
+
     def test_sync_live_snapshot_renders_and_updates_readme(self) -> None:
         sample = {
             "generatedAt": "2026-12-30T15:10:00Z",

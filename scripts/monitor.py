@@ -53,6 +53,8 @@ DEFAULT_INGEST_URL = "https://ipwhich.com/api/live/ingest"
 DEFAULT_TOKEN_FILE = Path.home() / ".config" / "ipwhich" / "live_ingest_token"
 DEFAULT_SPEED_HOURS = (20, 22)
 DEFAULT_REGIONS = ("HK", "JP", "SG", "US")
+DEFAULT_SUB_UA = "clash.meta/1.19.29"
+DEFAULT_SUB_REFRESH_HOURS = 6.0
 
 SKIP_KEYWORDS = (
     "剩余流量",
@@ -409,6 +411,201 @@ def probe_node_speed(proxy_url: str | None, payload_mb: int = 10, timeout: int =
     return None, size_bytes
 
 
+def resolve_subscription_url(merchant_cfg: dict[str, Any], base_dir: Path) -> str:
+    """Resolve optional private subscription URL from env var or 0600 local file (never logged)."""
+    env_name = str(merchant_cfg.get("subscription_url_env") or "").strip()
+    if env_name:
+        val = os.environ.get(env_name, "").strip()
+        if val:
+            return val
+    url_file = str(merchant_cfg.get("subscription_url_file") or "").strip()
+    if url_file:
+        p = Path(url_file).expanduser()
+        if not p.is_absolute():
+            p = (base_dir / p).resolve()
+        if p.exists():
+            return p.read_text(encoding="utf-8").strip()
+    return ""
+
+
+def subscription_needs_refresh(
+    sub_path: Path,
+    refresh_hours: float = DEFAULT_SUB_REFRESH_HOURS,
+    *,
+    now_ts: float | None = None,
+) -> bool:
+    """Return True if subscription snapshot is missing, empty, or older than refresh_hours."""
+    if not sub_path.exists():
+        return True
+    try:
+        st = sub_path.stat()
+    except OSError:
+        return True
+    if st.st_size <= 0:
+        return True
+    if refresh_hours <= 0:
+        return False
+    now_val = time.time() if now_ts is None else now_ts
+    return (now_val - st.st_mtime) >= (float(refresh_hours) * 3600.0)
+
+
+def refresh_subscription_file(
+    sub_path: Path,
+    sub_url: str,
+    *,
+    user_agent: str = DEFAULT_SUB_UA,
+    timeout: int = 20,
+) -> tuple[bool, str]:
+    """Download and atomically replace a Mihomo/Clash YAML subscription snapshot without logging URLs."""
+    req = urllib.request.Request(
+        sub_url,
+        method="GET",
+        headers={
+            "User-Agent": user_agent or DEFAULT_SUB_UA,
+            "Accept": "*/*",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw_bytes = resp.read()
+    except urllib.error.HTTPError as exc:
+        return False, f"http_{exc.code}"
+    except Exception as exc:
+        return False, f"fetch_error:{type(exc).__name__}"
+
+    try:
+        text = raw_bytes.decode("utf-8", errors="strict")
+        parsed = yaml.safe_load(text)
+    except Exception as exc:
+        return False, f"invalid_yaml:{type(exc).__name__}"
+
+    if not isinstance(parsed, dict):
+        return False, "invalid_yaml:root_not_mapping"
+    proxies = parsed.get("proxies")
+    if not isinstance(proxies, list):
+        return False, "invalid_yaml:missing_proxies"
+    valid_count = sum(
+        1 for p in proxies if isinstance(p, dict) and str(p.get("name") or "").strip() and str(p.get("server") or "").strip()
+    )
+    if valid_count == 0:
+        return False, "invalid_yaml:empty_proxies"
+
+    sub_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{sub_path.name}.", suffix=".tmp", dir=str(sub_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw_bytes)
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_path, sub_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+    return True, f"ok:{valid_count}"
+
+
+def _run_subscription_probe_pass(
+    proxies: list[dict[str, Any]],
+    *,
+    merchant_id: str,
+    merchant_cfg: dict[str, Any],
+    target_regions: list[str],
+    effective_mode: str,
+    payload_mb: int,
+    mihomo_bin: Path,
+) -> tuple[list[dict[str, Any]], dict[str, float], int]:
+    """Run one Mihomo heartbeat (+ optional speed) pass over up to 3 candidates per region."""
+    selected = select_region_proxies(
+        proxies,
+        target_regions,
+        prefer_regex=str(merchant_cfg.get("prefer_regex", "")),
+        exclude_regex=str(merchant_cfg.get("exclude_regex", "")),
+        candidates_per_region=3,
+    )
+    if not selected:
+        raise RuntimeError(f"no_matching_region_nodes:{merchant_id}")
+
+    ports = allocate_loopback_ports(len(selected))
+    listeners = []
+    selected_proxies = []
+    grouped_ports: dict[str, list[int]] = {}
+    for idx, ((reg, p), port) in enumerate(zip(selected, ports)):
+        p_copy = dict(p)
+        selected_proxies.append(p_copy)
+        listeners.append(
+            {
+                "name": f"in-{reg.lower()}-{idx}-{port}",
+                "type": "mixed",
+                "listen": "127.0.0.1",
+                "port": port,
+                "proxy": p_copy["name"],
+            }
+        )
+        grouped_ports.setdefault(reg, []).append(port)
+
+    mihomo_cfg = {
+        "log-level": "silent",
+        "allow-lan": False,
+        "mode": "rule",
+        "ipv6": False,
+        "listeners": listeners,
+        "proxies": selected_proxies,
+        "rules": ["MATCH,DIRECT"],
+    }
+
+    node_results: list[dict[str, Any]] = []
+    region_speeds: dict[str, float] = {}
+    pass_bytes = 0
+
+    with tempfile.TemporaryDirectory(prefix=f"ipw-{merchant_id}-") as tmp:
+        tmp_dir = Path(tmp)
+        cfg_path = tmp_dir / "config.yaml"
+        cfg_path.write_text(yaml.safe_dump(mihomo_cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        proc = subprocess.Popen(
+            [str(mihomo_bin), "-d", str(tmp_dir), "-f", str(cfg_path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            if not wait_port(ports[0], timeout=18.0):
+                raise RuntimeError(f"mihomo_start_timeout:{merchant_id}")
+            time.sleep(1.5)
+            for reg, reg_ports in grouped_ports.items():
+                best_hb = None
+                best_port = None
+                for port in reg_ports:
+                    proxy_url = f"http://127.0.0.1:{port}"
+                    hb = probe_node_heartbeat(proxy_url, reg)
+                    pass_bytes += hb["bytes_used"]
+                    best_hb = hb
+                    if hb["reachable"]:
+                        best_port = port
+                        break
+                if best_hb is not None:
+                    node_results.append(best_hb)
+                if effective_mode == "speed" and best_port is not None:
+                    mbps, spd_bytes = probe_node_speed(f"http://127.0.0.1:{best_port}", payload_mb=payload_mb)
+                    pass_bytes += spd_bytes
+                    if mbps is not None:
+                        region_speeds[reg] = mbps
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=4)
+
+    return node_results, region_speeds, pass_bytes
+
+
 def probe_merchant(
     merchant_cfg: dict[str, Any],
     *,
@@ -451,86 +648,49 @@ def probe_merchant(
                 region_speeds[reg] = mbps
     else:
         sub_path = (base_dir / str(merchant_cfg["subscription_file"])).expanduser()
+        sub_url = resolve_subscription_url(merchant_cfg, base_dir)
+        refresh_hours = float(merchant_cfg.get("subscription_refresh_hours", DEFAULT_SUB_REFRESH_HOURS))
+        sub_ua = str(merchant_cfg.get("subscription_user_agent") or DEFAULT_SUB_UA).strip()
+        refreshed_this_run = False
+
+        if sub_url and subscription_needs_refresh(sub_path, refresh_hours):
+            ok, msg = refresh_subscription_file(sub_path, sub_url, user_agent=sub_ua)
+            refreshed_this_run = ok
+            print(f"[sub-refresh] {merchant_id}: {msg}", flush=True)
+
         if not sub_path.exists():
             raise RuntimeError(f"missing_subscription_file:{merchant_id}")
+
         raw_cfg = yaml.safe_load(sub_path.read_text(encoding="utf-8")) or {}
         proxies = raw_cfg.get("proxies") or []
-        selected = select_region_proxies(
+        node_results, region_speeds, pass_bytes = _run_subscription_probe_pass(
             proxies,
-            target_regions,
-            prefer_regex=str(merchant_cfg.get("prefer_regex", "")),
-            exclude_regex=str(merchant_cfg.get("exclude_regex", "")),
-            candidates_per_region=3,
+            merchant_id=merchant_id,
+            merchant_cfg=merchant_cfg,
+            target_regions=target_regions,
+            effective_mode=effective_mode,
+            payload_mb=payload_mb,
+            mihomo_bin=mihomo_bin,
         )
-        if not selected:
-            raise RuntimeError(f"no_matching_region_nodes:{merchant_id}")
+        total_bytes += pass_bytes
 
-        ports = allocate_loopback_ports(len(selected))
-        listeners = []
-        selected_proxies = []
-        grouped_ports: dict[str, list[int]] = {}
-        for idx, ((reg, p), port) in enumerate(zip(selected, ports)):
-            p_copy = dict(p)
-            selected_proxies.append(p_copy)
-            listeners.append(
-                {
-                    "name": f"in-{reg.lower()}-{idx}-{port}",
-                    "type": "mixed",
-                    "listen": "127.0.0.1",
-                    "port": port,
-                    "proxy": p_copy["name"],
-                }
-            )
-            grouped_ports.setdefault(reg, []).append(port)
-
-        mihomo_cfg = {
-            "log-level": "silent",
-            "allow-lan": False,
-            "mode": "rule",
-            "ipv6": False,
-            "listeners": listeners,
-            "proxies": selected_proxies,
-            "rules": ["MATCH,DIRECT"],
-        }
-
-        with tempfile.TemporaryDirectory(prefix=f"ipw-{merchant_id}-") as tmp:
-            tmp_dir = Path(tmp)
-            cfg_path = tmp_dir / "config.yaml"
-            cfg_path.write_text(yaml.safe_dump(mihomo_cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
-            proc = subprocess.Popen(
-                [str(mihomo_bin), "-d", str(tmp_dir), "-f", str(cfg_path)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            try:
-                if not wait_port(ports[0], timeout=18.0):
-                    raise RuntimeError(f"mihomo_start_timeout:{merchant_id}")
-                time.sleep(1.5)
-                for reg, reg_ports in grouped_ports.items():
-                    best_hb = None
-                    best_port = None
-                    for port in reg_ports:
-                        proxy_url = f"http://127.0.0.1:{port}"
-                        hb = probe_node_heartbeat(proxy_url, reg)
-                        total_bytes += hb["bytes_used"]
-                        best_hb = hb
-                        if hb["reachable"]:
-                            best_port = port
-                            break
-                    if best_hb is not None:
-                        node_results.append(best_hb)
-                    if effective_mode == "speed" and best_port is not None:
-                        mbps, spd_bytes = probe_node_speed(f"http://127.0.0.1:{best_port}", payload_mb=payload_mb)
-                        total_bytes += spd_bytes
-                        if mbps is not None:
-                            region_speeds[reg] = mbps
-            finally:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=6)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=4)
+        # Emergency single retry: if all regions failed and we have a refresh URL, pull fresh subscription once
+        if sum(1 for r in node_results if r["reachable"]) == 0 and sub_url and not refreshed_this_run:
+            ok, msg = refresh_subscription_file(sub_path, sub_url, user_agent=sub_ua)
+            print(f"[sub-emergency-refresh] {merchant_id}: {msg}", flush=True)
+            if ok:
+                raw_cfg = yaml.safe_load(sub_path.read_text(encoding="utf-8")) or {}
+                proxies = raw_cfg.get("proxies") or []
+                node_results, region_speeds, retry_bytes = _run_subscription_probe_pass(
+                    proxies,
+                    merchant_id=merchant_id,
+                    merchant_cfg=merchant_cfg,
+                    target_regions=target_regions,
+                    effective_mode=effective_mode,
+                    payload_mb=payload_mb,
+                    mihomo_bin=mihomo_bin,
+                )
+                total_bytes += retry_bytes
 
     total_nodes = len(node_results)
     reachable_nodes = sum(1 for r in node_results if r["reachable"])
